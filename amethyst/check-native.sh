@@ -2,9 +2,12 @@
 # Fails if a built native library needs more from the user's system than the official one of the same Skiko
 # version: a newer glibc or libstdc++, or another shared library. Such a library doesn't load on some
 # distributions where the official one does.
-#   amethyst/check-native.sh <official Skiko version> <x64|arm64> <runtime jar>
+#   amethyst/check-native.sh <x64|arm64> [runtime jar]
 set -euo pipefail
-version="${1:?}"; arch="${2:?}"; jar="$(realpath "${3:?}")"
+root="$(cd "$(dirname "$0")" && pwd)"
+version="$("$root/version.sh" --skiko)"
+arch="${1:?usage: check-native.sh <x64|arm64> [runtime jar]}"
+jar="${2:-$root/build/jars/skiko-awt-runtime-linux-$arch.jar}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/ours" "$work/official"

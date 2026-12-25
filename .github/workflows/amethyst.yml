@@ -29,16 +29,13 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Version
-        id: version
-        run: amethyst/version.sh >> "$GITHUB_OUTPUT"
+        run: amethyst/version.sh
 
       - name: Build
-        run: amethyst/build.sh "${{ steps.version.outputs.release }}"
+        run: amethyst/build.sh
 
       - name: Check what the library needs from the system
-        run: >-
-          amethyst/check-native.sh "${{ steps.version.outputs.skiko }}" ${{ matrix.arch }}
-          amethyst/build/jars/skiko-awt-runtime-linux-${{ matrix.arch }}.jar
+        run: amethyst/check-native.sh ${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -70,13 +67,11 @@ jobs:
           path: amethyst/build/jars
 
       - name: Version
-        id: version
-        run: amethyst/version.sh >> "$GITHUB_OUTPUT"
+        run: amethyst/version.sh
 
       - name: Package
         run: >-
-          ./gradlew -p amethyst/publish "-PreleaseVersion=${{ steps.version.outputs.release }}"
-          -PallArchitectures=true publishAllPublicationsToBuildRepoRepository
+          ./gradlew -p amethyst/publish -PallArchitectures=true publishAllPublicationsToBuildRepoRepository
 
       # What -PskikoForkDir of Amethyst's build takes.
       - uses: actions/upload-artifact@v7
@@ -90,7 +85,6 @@ jobs:
       - name: Publish to Nostr
         if: github.ref_type == 'tag'
         run: >-
-          ./gradlew -p amethyst/publish "-PreleaseVersion=${{ steps.version.outputs.release }}"
-          -PallArchitectures=true publishToNostr --no-configuration-cache
+          ./gradlew -p amethyst/publish -PallArchitectures=true publishToNostr --no-configuration-cache
         env:
           MAGPIE_BUNKER: ${{ secrets.MAGPIE_BUNKER }}

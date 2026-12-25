@@ -2,8 +2,8 @@
 # Builds the two jars for the Linux machine it runs on, into amethyst/build/jars. Run it inside of
 # amethyst/docker (amethyst/build.sh does): a library linked on a newer distribution asks for a newer glibc.
 set -euo pipefail
-version="${1:?usage: build-native.sh <version, such as 0.156.1-1>}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
+version="$("$root/amethyst/version.sh")"
 case "$(uname -m)" in
     x86_64) arch=x64; task=X64 ;;
     aarch64) arch=arm64; task=Arm64 ;;

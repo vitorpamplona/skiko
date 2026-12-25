@@ -9,15 +9,13 @@ plugins {
 }
 
 val skikoVersion: String by project
+val releaseNumber: String by project
 val jbrApiVersion: String by project
 val kotlinVersion: String by project
 val coroutinesVersion: String by project
 
 group = "com.vitorpamplona.skiko"
-version = providers.gradleProperty("releaseVersion").getOrElse("$skikoVersion-SNAPSHOT")
-require(version.toString().startsWith("$skikoVersion-")) {
-    "releaseVersion must be $skikoVersion-<number>, the Skiko version this branch is based on, but is $version"
-}
+version = "$skikoVersion-$releaseNumber"
 
 val jars = layout.projectDirectory.dir("../build/jars")
 

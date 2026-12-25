@@ -18,30 +18,32 @@ folder, in that order. `master` stays JetBrains'.
 
 1. The repository needs GitHub Actions turned on (a fork starts with them off) and the secret `MAGPIE_BUNKER`,
    as the other `com.vitorpamplona` libraries have.
-2. Tag the branch and push the tag. The number after the last dash is ours, and goes up with every release
-   from the same Skiko:
+2. Tag the branch with the version that `amethyst/version.sh` prints, and push the tag:
 
    ```bash
    git tag amethyst-v0.156.1-1 && git push origin amethyst-v0.156.1-1
    ```
 
-3. Approve the release in the signer. A published version can't be changed or published again.
+3. Approve the release in the signer. A published version can't be changed or published again, so raise
+   `releaseNumber` in `publish/gradle.properties` with the next change.
+4. In Amethyst, set `skikoFork` in `gradle/libs.versions.toml` to that version.
 
 ## Try a build in Amethyst first
 
 ```bash
-amethyst/build.sh 0.156.1-1                    # this machine's architecture
-./gradlew -p amethyst/publish -PreleaseVersion=0.156.1-1 publishAllPublicationsToBuildRepoRepository
+amethyst/build.sh      # this machine's architecture
+./gradlew -p amethyst/publish publishAllPublicationsToBuildRepoRepository
 cd ../amethyst && ./gradlew -PskikoForkDir=../skiko/amethyst/build/repo :desktopApp:run
 ```
 
-The second command publishes only the architectures that were built.
+The second command publishes only the architectures that were built. The `maven-repo` artifact of a GitHub build
+is the same folder with both.
 
 ## A new Skiko version
 
 When Compose moves to a Skiko that lacks the patches, Amethyst's build stops and says so. Then:
 
 1. `git checkout -b amethyst-<new> v<new>`, and cherry-pick this branch's commits after `v<old>`.
-2. Update `publish/gradle.properties` and `CHANGES.md`.
+2. Update `publish/gradle.properties` (`releaseNumber` is 1 again) and `CHANGES.md`.
 3. Run Skiko's own tests: `./gradlew -p skiko :awtTest`.
 4. Release `amethyst-v<new>-1`.

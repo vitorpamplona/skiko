@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Prints "skiko=<version>" and "release=<version>" for GitHub Actions. The release is the tag's
-# (amethyst-v0.156.1-1 is 0.156.1-1), and <skiko>-SNAPSHOT for a build of a branch.
+# Prints the version this branch builds, such as 0.156.1-1, or with --skiko the Skiko version it is based on.
+# In GitHub Actions on a tag, fails unless the tag is amethyst-v<version>.
 set -euo pipefail
-cd "$(dirname "$0")"
-skiko="$(sed -n 's/^skikoVersion=//p' publish/gradle.properties)"
-release="$skiko-SNAPSHOT"
-if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
-    release="${GITHUB_REF_NAME#amethyst-v}"
-    [[ "$release" =~ ^"$skiko"-[1-9][0-9]*$ ]] ||
-        { echo "The tag must be amethyst-v$skiko-<number>, not $GITHUB_REF_NAME" >&2; exit 1; }
+properties="$(dirname "$0")/publish/gradle.properties"
+skiko="$(sed -n 's/^skikoVersion=//p' "$properties")"
+version="$skiko-$(sed -n 's/^releaseNumber=//p' "$properties")"
+if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$GITHUB_REF_NAME" != "amethyst-v$version" ]; then
+    echo "The tag is $GITHUB_REF_NAME, but this branch builds $version (amethyst/publish/gradle.properties)" >&2
+    exit 1
 fi
-echo "skiko=$skiko"
-echo "release=$release"
+if [ "${1:-}" = --skiko ]; then echo "$skiko"; else echo "$version"; fi
