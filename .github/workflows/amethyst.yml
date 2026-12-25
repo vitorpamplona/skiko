@@ -1,0 +1,96 @@
+name: Amethyst's Skiko
+
+# Builds the Linux desktop jars Amethyst ships (amethyst/README.md), each architecture on its own machine.
+# A tag such as amethyst-v0.156.1-1 also releases them.
+on:
+  push:
+    branches: ['amethyst-*']
+    tags: ['amethyst-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amethyst-${{ github.ref }}
+  # A release is never cut off halfway.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version
+        id: version
+        run: amethyst/version.sh >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: amethyst/build.sh "${{ steps.version.outputs.release }}"
+
+      - name: Check what the library needs from the system
+        run: >-
+          amethyst/check-native.sh "${{ steps.version.outputs.skiko }}" ${{ matrix.arch }}
+          amethyst/build/jars/skiko-awt-runtime-linux-${{ matrix.arch }}.jar
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jars-${{ matrix.arch }}
+          path: amethyst/build/jars
+          if-no-files-found: error
+
+  # The classes are the same on both machines; the x64 ones are published.
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'zulu'
+          java-version: 21
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: jars-arm64
+          path: amethyst/build/jars
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: jars-x64
+          path: amethyst/build/jars
+
+      - name: Version
+        id: version
+        run: amethyst/version.sh >> "$GITHUB_OUTPUT"
+
+      - name: Package
+        run: >-
+          ./gradlew -p amethyst/publish "-PreleaseVersion=${{ steps.version.outputs.release }}"
+          -PallArchitectures=true publishAllPublicationsToBuildRepoRepository
+
+      # What -PskikoForkDir of Amethyst's build takes.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: maven-repo
+          path: amethyst/build/repo
+          if-no-files-found: error
+
+      # As in the other com.vitorpamplona libraries: the signer behind MAGPIE_BUNKER approves the release,
+      # and the job waits for it. A version that is already out fails.
+      - name: Publish to Nostr
+        if: github.ref_type == 'tag'
+        run: >-
+          ./gradlew -p amethyst/publish "-PreleaseVersion=${{ steps.version.outputs.release }}"
+          -PallArchitectures=true publishToNostr --no-configuration-cache
+        env:
+          MAGPIE_BUNKER: ${{ secrets.MAGPIE_BUNKER }}
