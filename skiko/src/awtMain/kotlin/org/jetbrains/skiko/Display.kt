@@ -7,6 +7,9 @@ internal fun HardwareLayer.getDisplayRefreshRate(): Double {
     return if (hostOs == OS.Linux) {
         lockLinuxDrawingSurface {
             getLinuxDisplayRefreshRate(it.display, it.window)
+        }.let {
+            // Virtual displays, like those of Xvfb, may have no timings to compute it from.
+            if (it.isFinite() && it >= 1.0) it else MinMainstreamMonitorRefreshRate
         }
     } else {
         graphicsConfiguration
