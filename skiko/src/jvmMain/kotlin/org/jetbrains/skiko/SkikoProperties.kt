@@ -127,7 +127,8 @@ object SkikoProperties {
      * Software rendering: repaint and present only the part of the window that changed since the previous frame,
      * instead of all of it.
      *
-     * Applies to windows on Linux, and to [org.jetbrains.skiko.swing.SkiaSwingLayer] everywhere. How little gets
+     * Applies to windows on Linux, and to [org.jetbrains.skiko.swing.SkiaSwingLayer] everywhere. On Linux that
+     * includes the layer's OpenGL renderer, which copies its pixels to Swing. How little gets
      * repainted depends on the content drawing what changes into a [org.jetbrains.skiko.node.RenderNode] of its own.
      *
      * Read whenever a renderer is created.

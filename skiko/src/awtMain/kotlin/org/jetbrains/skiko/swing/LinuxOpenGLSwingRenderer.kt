@@ -1,126 +1,128 @@
 package org.jetbrains.skiko.swing
 
-import org.jetbrains.skia.*
-import org.jetbrains.skiko.*
-import java.awt.Graphics2D
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.DirectContext
+import org.jetbrains.skia.GLAssembledInterface
+import org.jetbrains.skia.IRect
+import org.jetbrains.skia.PixelGeometry
+import org.jetbrains.skia.Surface
+import org.jetbrains.skia.SurfaceOrigin
+import org.jetbrains.skia.SurfaceProps
+import org.jetbrains.skia.impl.use
+import org.jetbrains.skia.makeGLWithInterface
+import org.jetbrains.skiko.GraphicsApi
+import org.jetbrains.skiko.RenderException
+import org.jetbrains.skiko.SkiaLayerAnalytics
+import org.jetbrains.skiko.SkikoProperties
+import org.jetbrains.skiko.SkikoRenderDelegate
+import org.jetbrains.skiko.hostOs
+import org.jetbrains.skiko.internal.fastForEach
+import org.jetbrains.skiko.isVideoCardSupported
+import java.awt.Toolkit
 
+/**
+ * Renders content with OpenGL into a texture, and copies what changed to where Swing gets it from.
+ *
+ * The context stays from frame to frame, since it has the compiled shaders, the glyphs and the uploaded images.
+ *
+ * Where AWT talks to a Wayland compositor the context comes from EGL, which asks the compositor for its GPU and
+ * needs no X server. Elsewhere it comes from GLX.
+ */
 internal class LinuxOpenGLSwingRenderer(
     swingLayerProperties: SwingLayerProperties,
-    private val renderDelegate: SkikoRenderDelegate,
+    renderDelegate: SkikoRenderDelegate,
     analytics: SkiaLayerAnalytics
-) : SwingRendererBase(swingLayerProperties, analytics, GraphicsApi.OPENGL) {
+) : PartialSwingRenderer(swingLayerProperties, renderDelegate, analytics, GraphicsApi.OPENGL) {
+    private val contextPtr = makeContext(isWayland = Toolkit.getDefaultToolkit().javaClass.name == "sun.awt.wl.WLToolkit")
+    private var directContext: DirectContext? = null
+    private var surface: Surface? = null
+    private var adapterName: String? = null
+
+    override val rendersAhead = SkikoProperties.softwarePartialRepaint
+
     init {
-        onDeviceChosen("OpenGL OffScreen") // TODO: properly choose device
-    }
-
-    private val painter: SwingPainter = SoftwareSwingPainter(swingLayerProperties)
-
-    private val offScreenContextPtr: Long = makeOffScreenContext().also {
-        if (it == 0L) {
-            throw RenderException("Cannot create OpenGL context")
+        try {
+            if (contextPtr == 0L) throw RenderException("Cannot create an offscreen OpenGL context")
+            inRenderScope {
+                val name = getAdapterName(contextPtr)
+                if (name == null || !isVideoCardSupported(GraphicsApi.OPENGL, hostOs, name)) {
+                    throw RenderException("OpenGL is not supported on $name")
+                }
+                adapterName = name
+                onDeviceChosen(name)
+                directContext = GLAssembledInterface
+                    .createFromNativePointers(contextPtr, getProcAddressFunction())
+                    .use { DirectContext.makeGLWithInterface(it) }
+                onContextInit(directContext)
+            }
+        } catch (e: RenderException) {
+            dispose()
+            throw e
         }
     }
 
-
-    private var offScreenBufferPtr: Long = 0L
-
-    private val storage = Bitmap()
-
-    private var bytesToDraw = ByteArray(0)
-
-    init {
-        onContextInit(null)
-    }
+    override fun rendererInfo() = super.rendererInfo() + "Video card: $adapterName\n"
 
     override fun dispose() {
-        bytesToDraw = ByteArray(0)
-        storage.close()
-        disposeOffScreenBuffer(offScreenBufferPtr)
-        disposeOffScreenContext(offScreenContextPtr)
-        painter.dispose()
+        if (contextPtr != 0L) {
+            // Without a current context, OpenGL must not be called: its objects go with the context.
+            val isCurrent = makeCurrent(contextPtr)
+            if (!isCurrent) directContext?.abandon()
+            surface?.close()
+            directContext?.close()
+            if (isCurrent) clearCurrent(contextPtr)
+            disposeContext(contextPtr)
+        }
         super.dispose()
     }
 
-    override fun onRender(g: Graphics2D, width: Int, height: Int, nanoTime: Long) {
-        offScreenBufferPtr = makeOffScreenBuffer(offScreenContextPtr, offScreenBufferPtr, width, height)
-        if (offScreenBufferPtr == 0L) {
-            throw RenderException("Cannot create offScreen OpenGL buffer")
-        }
-        startRendering(offScreenContextPtr, offScreenBufferPtr)
+    override fun inRenderScope(block: () -> Unit) {
+        if (!makeCurrent(contextPtr)) throw RenderException("Cannot use the OpenGL context")
         try {
-            autoCloseScope {
-                // TODO: reuse texture
-                val texturePtr = createAndBindTexture(width, height)
-                if (texturePtr == 0L) {
-                    throw RenderException("Cannot create offScreen OpenGL texture")
-                }
-                val fbId = getFboId(texturePtr)
-                val renderTarget = BackendRenderTarget.makeGL(
-                    width,
-                    height,
-                    0,
-                    8,
-                    fbId,
-                    FramebufferFormat.GR_GL_RGBA8
-                ).autoClose()
-
-                val directContext = DirectContext.makeGL().configureContext().autoClose()
-                val surface = Surface.makeFromBackendRenderTarget(
-                    directContext,
-                    renderTarget,
-                    SurfaceOrigin.TOP_LEFT,
-                    SurfaceColorFormat.BGRA_8888,
-                    ColorSpace.sRGB,
-                    SurfaceProps(pixelGeometry = PixelGeometry.UNKNOWN)
-                )?.autoClose() ?: throw RenderException("Cannot create surface")
-
-                val canvas = surface.canvas
-                canvas.clear(Color.TRANSPARENT)
-                renderDelegate.onRender(canvas, width, height, nanoTime)
-                flush(surface, g)
-                unbindAndDisposeTexture(texturePtr)
-            }
+            block()
         } finally {
-            finishRendering(offScreenContextPtr)
+            clearCurrent(contextPtr)
         }
     }
 
-    private fun flush(surface: Surface, g: Graphics2D) {
-        surface.flushAndSubmit(syncCpu = true)
-        painter.paint(g, surface, 0)
+    override fun createCanvas(): Canvas {
+        surface?.close()
+        surface = null
+        return Surface.makeRenderTarget(
+            directContext!!,
+            budgeted = false,
+            pixels.imageInfo,
+            sampleCount = 0,
+            SurfaceOrigin.TOP_LEFT,
+            SurfaceProps(pixelGeometry = PixelGeometry.UNKNOWN)
+        ).also { surface = it }.canvas
+    }
+
+    override fun readPixels(areas: List<IRect>) {
+        val surface = surface!!
+        areas.fastForEach { area ->
+            Bitmap().use {
+                // The part of the bitmap shares its memory.
+                if (!pixels.extractSubset(it, area) || !surface.readPixels(it, area.left, area.top)) {
+                    throw RenderException("Cannot read the rendered pixels")
+                }
+            }
+        }
     }
 
     /**
-     * Creates new OpenGL context and opens X11 connection.
-     * This context can be used together with buffer ([makeOffScreenBuffer]) for offscreen rendering.
-     *
-     * Should be manually disposed using [disposeOffScreenContext] when no longer needed.
+     * Creates an OpenGL context that needs no window, with EGL if [isWayland] and with GLX otherwise.
+     * Returns 0 if that is not possible. Has to be disposed with [disposeContext].
      */
-    private external fun makeOffScreenContext(): Long
-    private external fun disposeOffScreenContext(contextPtr: Long): Long
+    private external fun makeContext(isWayland: Boolean): Long
+    private external fun disposeContext(contextPtr: Long)
+    private external fun makeCurrent(contextPtr: Long): Boolean
+    private external fun clearCurrent(contextPtr: Long)
 
-    /**
-     * Provides offscreen pixels GPU buffer.
-     * If size of [oldBufferPtr] same as [width] and [height], it will be reused
-     * or created new one otherwise ([oldBufferPtr] will be disposed in this case automatically).
-     *
-     * Should be manually disposed using [disposeOffScreenBuffer] when no longer needed.
-     *
-     * @see [makeOffScreenContext]
-     */
-    private external fun makeOffScreenBuffer(contextPtr: Long, oldBufferPtr: Long, width: Int, height: Int): Long
-    private external fun disposeOffScreenBuffer(bufferPtr: Long)
+    /** The name of the GPU. The context has to be current. */
+    private external fun getAdapterName(contextPtr: Long): String?
 
-    /**
-     * Sets current OpenGL context to [contextPtr] and [bufferPtr],
-     * so OpenGL will render into offscreen texture not on screen.
-     *
-     * Make sure to call [finishRendering] to reset context and wait for all Open GL commands to apply.
-     */
-    private external fun startRendering(contextPtr: Long, bufferPtr: Long)
-    private external fun finishRendering(contextPtr: Long)
-
-    private external fun createAndBindTexture(width: Int, height: Int): Long
-    private external fun getFboId(texturePtr: Long): Int
-    private external fun unbindAndDisposeTexture(texturePtr: Long)
+    /** The function that finds OpenGL functions, given a context and a name. */
+    private external fun getProcAddressFunction(): Long
 }
