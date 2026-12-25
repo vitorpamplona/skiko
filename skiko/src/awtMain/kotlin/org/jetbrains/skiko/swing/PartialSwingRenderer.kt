@@ -71,7 +71,7 @@ internal abstract class PartialSwingRenderer(
         if (!rendersAhead || !hasFrame(width, height)) {
             render(width, height, nanoTime)
         }
-        painter.drawPixels(g)
+        painter.drawPixels(g, pixels)
     }
 
     private fun hasFrame(width: Int, height: Int) = canvas != null && pixels.width == width && pixels.height == height

@@ -166,4 +166,26 @@ abstract class PartialRepaintTest {
         assertEquals(Color.RED, target.getRGB(80, 20))
         assertEquals(emptyList(), renderer.renderFrame())
     }
+
+    @Test
+    fun `opaque areas replace what is below and others blend with it`() = test {
+        left.fill(0x80FF0000.toInt())
+        val target = image()
+        val g = target.createGraphics()
+        g.color = java.awt.Color.GREEN
+        g.fillRect(0, 0, layerWidth, 50)
+        renderer.redraw(g)
+        assertEquals(0xFF807F00.toInt(), target.getRGB(20, 20), "Translucent")
+        assertEquals(Color.GREEN, target.getRGB(50, 20), "Nothing drawn")
+        assertEquals(Color.RED, target.getRGB(80, 20))
+
+        // Only opaque pixels here, which are painted without blending.
+        g.color = java.awt.Color.GREEN
+        g.fillRect(0, 0, layerWidth, 50)
+        g.setClip(75, 15, 10, 10)
+        renderer.redraw(g)
+        assertEquals(Color.RED, target.getRGB(80, 20))
+        assertEquals(Color.GREEN, target.getRGB(72, 20), "Outside of the clip")
+        g.dispose()
+    }
 }

@@ -4,8 +4,10 @@ import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.IRect
 import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Pixmap
 import org.jetbrains.skia.Surface
 import org.jetbrains.skia.impl.BufferUtil
+import org.jetbrains.skia.impl.use
 import org.jetbrains.skiko.RenderException
 import java.awt.*
 import java.awt.geom.AffineTransform
@@ -19,6 +21,12 @@ internal class SoftwareSwingPainter(
 ) : SwingPainter {
     private var bufferedImage = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB_PRE)
     private var bitmap = Bitmap()
+
+    /**
+     * The pixels of [bufferedImage] without their alpha. Java2D copies it row by row, where it blends an image with
+     * alpha one pixel at a time, even if all of them are opaque.
+     */
+    private var opaqueImage = withoutAlpha(bufferedImage)
 
     override fun paint(g: Graphics2D, surface: Surface, texture: Long) {
         val width = surface.width
@@ -42,6 +50,7 @@ internal class SoftwareSwingPainter(
         val height = source.height
         if (bufferedImage.width != width || bufferedImage.height != height) {
             bufferedImage = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE)
+            opaqueImage = withoutAlpha(bufferedImage)
         }
         val destination = (bufferedImage.raster.dataBuffer as DataBufferInt).data
         val pointer = source.peekPixels()?.addr ?: throw RenderException("Can't get pixels address")
@@ -55,8 +64,35 @@ internal class SoftwareSwingPainter(
         }
     }
 
-    /** Draws the image filled by [updatePixels], as far as the clip of [g] goes. */
-    fun drawPixels(g: Graphics2D) = drawImage(g, bufferedImage)
+    /** Draws the image filled by [updatePixels] from [source], as far as the clip of [g] goes. */
+    fun drawPixels(g: Graphics2D, source: Bitmap) =
+        drawImage(g, if (source.isOpaqueIn(paintedArea(g, source))) opaqueImage else bufferedImage)
+
+    /** The pixels of [source] that the clip of [g] lets through, or a few more. */
+    private fun paintedArea(g: Graphics2D, source: Bitmap): IRect {
+        val clip = g.clipBounds ?: return IRect.makeWH(source.width, source.height)
+        val scale = swingLayerProperties.scale
+        return IRect.makeLTRB(
+            (floor(clip.x * scale).toInt() - 1).coerceIn(0, source.width),
+            (floor(clip.y * scale).toInt() - 1).coerceIn(0, source.height),
+            (ceil((clip.x + clip.width) * scale).toInt() + 1).coerceIn(0, source.width),
+            (ceil((clip.y + clip.height) * scale).toInt() + 1).coerceIn(0, source.height)
+        )
+    }
+
+    private fun Bitmap.isOpaqueIn(area: IRect): Boolean {
+        if (area.width <= 0 || area.height <= 0) return false
+        val pixmap = peekPixels() ?: return false
+        return Pixmap().use { pixmap.extractSubset(it, area) && it.computeIsOpaque() }
+    }
+
+    private fun withoutAlpha(image: BufferedImage): BufferedImage {
+        val model = DirectColorModel(24, 0xff0000, 0xff00, 0xff)
+        val raster = Raster.createPackedRaster(
+            image.raster.dataBuffer, image.width, image.height, image.width, model.masks, null
+        )
+        return BufferedImage(model, raster, false, null)
+    }
 
     override fun dispose() {
         bitmap.close()
