@@ -237,6 +237,71 @@ class DamageTrackerTest {
     }
 
     @Test
+    fun `another layer around a node is damage`() {
+        val inner = square(50f, 40f)
+        val outer = node(0f, 0f, 200f, 100f) {}
+        fun draw(alpha: Int) {
+            outer.record {
+                it.saveLayer(null, Paint().apply { this.alpha = alpha })
+                inner.drawInto(it)
+                it.restore()
+            }
+            frame { outer.drawInto(it) }
+        }
+        draw(200)
+        draw(80)
+    }
+
+    @Test
+    fun `another shape of the clip around a node is damage`() {
+        val inner = square(50f, 40f)
+        val outer = node(0f, 0f, 200f, 100f) {}
+        fun draw(radius: Float) {
+            outer.record {
+                it.save()
+                it.clipRRect(RRect.makeXYWH(50f, 40f, 20f, 20f, radius), antiAlias = false)
+                inner.drawInto(it)
+                it.restore()
+            }
+            frame { outer.drawInto(it) }
+        }
+        draw(9f)
+        draw(3f)
+    }
+
+    @Test
+    fun `drawing in a clip of any shape is damage`() {
+        val clips = listOf<(Canvas) -> Unit>(
+            { it.clipRRect(RRect.makeXYWH(50f, 40f, 40f, 40f, 9f), antiAlias = true) },
+            { it.clipRRect(RRect.makeXYWH(50f, 40f, 40f, 40f, 9f), antiAlias = false) },
+            { it.clipPath(PathBuilder().addCircle(60f, 60f, 20f).detach(), antiAlias = true) },
+            { it.clipRegion(Region().apply { setRect(IRect.makeXYWH(50, 40, 40, 40)) }, ClipMode.INTERSECT) },
+            { it.clipRect(Rect.makeXYWH(55f, 50f, 20f, 20f), ClipMode.DIFFERENCE) },
+        )
+        for (clip in clips) {
+            tracker.reset()
+            isFirst = true
+            val inner = square(55f, 45f)
+            val outer = node(0f, 0f, 200f, 100f) {}
+            fun draw(color: Int) {
+                outer.record {
+                    it.save()
+                    clip(it)
+                    it.drawRect(Rect.makeXYWH(40f, 30f, 60f, 60f), fill(color))
+                    inner.drawInto(it)
+                    it.restore()
+                }
+                frame { outer.drawInto(it) }
+            }
+            draw(Color.RED)
+            draw(Color.BLUE)
+            inner.record { it.drawRect(Rect.makeWH(20f, 20f), fill(Color.GREEN)) }
+            // The damage cuts through the antialiased edge of the clip.
+            frame(maxDifference = 48) { outer.drawInto(it) }
+        }
+    }
+
+    @Test
     fun `an image drawn outside of nodes is compared by identity`() {
         fun image(color: Int) = Surface.makeRasterN32Premul(8, 8).use { it.canvas.clear(color); it.makeImageSnapshot() }
         val red = image(Color.RED)

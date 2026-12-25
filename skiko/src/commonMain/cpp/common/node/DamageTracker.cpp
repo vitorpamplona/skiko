@@ -45,6 +45,8 @@ void DamageTracker::readChildren(const DrawnContent& content, const SkMatrix& ma
         drawn.matrix.preConcat(node->getMatrix());
         drawn.clip = mapInto(matrix, child.clip, clip);
         drawn.hasLiveDrawables = nodeContent.hasLiveDrawables;
+        drawn.isInLayer = child.isInLayer;
+        drawn.isInShapedClip = child.isInShapedClip;
 
         SkRect innerClip = drawn.clip;
         if (std::optional<SkRect> nodeClip = node->getClipBounds()) {
@@ -95,7 +97,21 @@ void DamageTracker::addAll(const Drawn& drawn) {
     }
 }
 
-void DamageTracker::compare(const Drawn& before, const Drawn& after) {
+// Everything that another layer or clip around a node may change.
+void DamageTracker::addSurrounded(const Drawn& drawn) {
+    // A layer may change pixels that nothing was drawn to.
+    if (drawn.isInLayer) {
+        this->add(drawn.clip);
+    }
+    this->addAll(drawn);
+}
+
+void DamageTracker::compare(const Drawn& before, const Drawn& after, bool recordedAgain) {
+    if (recordedAgain && (before.isInLayer || before.isInShapedClip || after.isInLayer || after.isInShapedClip)) {
+        this->addSurrounded(before);
+        this->addSurrounded(after);
+        return;
+    }
     if (before.appearanceVersion != after.appearanceVersion || before.lightVersion != after.lightVersion ||
         before.matrix != after.matrix || before.clip != after.clip || before.filterArea != after.filterArea) {
         this->addAll(before);
@@ -108,7 +124,7 @@ void DamageTracker::compare(const Drawn& before, const Drawn& after) {
         this->add(before.content);
         this->add(after.content);
     }
-    this->compareChildren(before.children, after.children);
+    this->compareChildren(before.children, after.children, before.recordingVersion != after.recordingVersion);
 
     if (after.filterArea && this->damage.size() != damageBefore) {
         this->damage.resize(damageBefore);
@@ -116,11 +132,11 @@ void DamageTracker::compare(const Drawn& before, const Drawn& after) {
     }
 }
 
-void DamageTracker::compareChildren(const std::vector<Drawn>& before, const std::vector<Drawn>& after) {
+void DamageTracker::compareChildren(const std::vector<Drawn>& before, const std::vector<Drawn>& after, bool recordedAgain) {
     // The nodes that both draw at the start need no lookup, which is all of them in most frames.
     size_t start = 0;
     while (start < before.size() && start < after.size() && before[start].nodeId == after[start].nodeId) {
-        this->compare(before[start], after[start]);
+        this->compare(before[start], after[start], recordedAgain);
         start++;
     }
     if (start == before.size() && start == after.size()) {
@@ -150,7 +166,7 @@ void DamageTracker::compareChildren(const std::vector<Drawn>& before, const std:
             this->addAll(after[i]);
         } else {
             lastMatch = index;
-            this->compare(before[index], after[i]);
+            this->compare(before[index], after[i], recordedAgain);
         }
     }
     for (const auto& [id, index] : remaining) {
@@ -172,7 +188,8 @@ std::optional<std::vector<SkIRect>> DamageTracker::update(SkDrawable *drawable, 
     std::optional<std::vector<SkIRect>> result;
     if (comparable) {
         this->damage.clear();
-        this->compareChildren(this->previous->children, frame.children);
+        // The fingerprint has the layers and clips around the nodes of the frame itself.
+        this->compareChildren(this->previous->children, frame.children, false);
         if (this->damage.empty()) {
             result.emplace();
         } else if (!frame.readsBackdrop) {

@@ -25,6 +25,10 @@ struct DrawnContent {
         // Set when the node is drawn into a layer with an image filter: a change to the node may
         // then show anywhere in this area, rather than only where the node itself draws.
         std::optional<SkRect> filterArea;
+        // Whether the node is drawn into a layer of the recording, and into a clip that isn't a rectangle along
+        // the axes. The bounds in [clip] don't say when either of them changes.
+        bool isInLayer = false;
+        bool isInShapedClip = false;
     };
 
     // The area covered by the drawing that belongs to the recording itself.

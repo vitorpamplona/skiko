@@ -49,6 +49,9 @@ private:
         // Whether the layer the node draws into may change pixels its content doesn't cover.
         bool fillsClip = false;
         bool hasLiveDrawables = false;
+        // What the recording drawing the node puts around it, see DrawnContent::Child.
+        bool isInLayer = false;
+        bool isInShapedClip = false;
         std::vector<Drawn> children;
     };
 
@@ -62,9 +65,11 @@ private:
     static void readChildren(const DrawnContent& content, const SkMatrix& matrix, const SkRect& clip,
                              Frame& frame, std::vector<Drawn>& result);
 
-    void compare(const Drawn& before, const Drawn& after);
-    void compareChildren(const std::vector<Drawn>& before, const std::vector<Drawn>& after);
+    // recordedAgain: whether what draws the nodes was recorded again since the previous frame.
+    void compare(const Drawn& before, const Drawn& after, bool recordedAgain);
+    void compareChildren(const std::vector<Drawn>& before, const std::vector<Drawn>& after, bool recordedAgain);
     void addAll(const Drawn& drawn);
+    void addSurrounded(const Drawn& drawn);
     void add(const SkRect& rect);
     std::optional<std::vector<SkIRect>> mergedDamage(const SkISize& size) const;
 
