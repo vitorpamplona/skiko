@@ -335,6 +335,40 @@ class RenderNodeTest {
     }
 
     @Test
+    fun pictureOfAMovedNodeDrawsIntoAClipAroundIt() =
+        assertDrawsIntoAClipAround(Rect.makeXYWH(12f, 10f, 4f, 4f)) { translationX = 2f }
+
+    @Test
+    fun pictureOfAScaledNodeDrawsIntoAClipAroundIt() =
+        assertDrawsIntoAClipAround(Rect.makeXYWH(8f, 8f, 8f, 8f)) {
+            scaleX = 2f
+            scaleY = 2f
+        }
+
+    /** The node is red and covers 10,10..14,14 before [transform], and [area] after it. */
+    private fun assertDrawsIntoAClipAround(area: Rect, transform: RenderNode.() -> Unit) {
+        val node = RenderNode(RenderNodeContext()).apply {
+            bounds = Rect.makeXYWH(10f, 10f, 4f, 4f)
+            clip = true
+            transform()
+        }
+        node.beginRecording().drawRect(Rect.makeWH(4f, 4f), Paint().apply { color = Color.RED })
+        node.endRecording()
+
+        val recorder = PictureRecorder()
+        node.drawInto(recorder.beginRecording(0f, 0f, 20f, 20f))
+        val picture = recorder.finishRecordingAsPicture()
+
+        for (x in area.left.toInt() until area.right.toInt()) {
+            val surface = Surface.makeRasterN32Premul(20, 20)
+            surface.canvas.clipRect(Rect.makeXYWH(x.toFloat(), area.top, 1f, area.height))
+            surface.canvas.drawPicture(picture)
+            val pixels = Bitmap.makeFromImage(surface.makeImageSnapshot())
+            assertEquals(Color.RED, pixels.getColor(x, area.top.toInt() + 1), "Nothing drawn at x=$x")
+        }
+    }
+
+    @Test
     fun pictureCullRect() {
         val context = RenderNodeContext(measureDrawBounds = true)
         val node = RenderNode(context)

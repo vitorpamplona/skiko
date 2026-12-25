@@ -330,14 +330,17 @@ SkRect RenderNode::onGetBounds() {
     this->updateMatrix();
     SkRect result;
     if (this->contentCache) {
-        result = this->contentCache->getBounds().makeOffset(this->bounds.left(), this->bounds.top());
+        result = this->contentCache->getBounds();
     } else {
-        result = this->mayDrawOutOfBounds() ? UNKNOWN_BOUNDS : this->bounds;
+        result = this->mayDrawOutOfBounds()
+            ? UNKNOWN_BOUNDS
+            : SkRect::MakeWH(this->bounds.width(), this->bounds.height());
     }
+    // In the order that onDraw applies them: the transform is relative to the node's own origin.
     if (!this->matrixIdentity) {
         this->transformMatrix.mapRect(&result);
     }
-    return result;
+    return result.makeOffset(this->bounds.left(), this->bounds.top());
 }
 
 size_t RenderNode::onApproximateBytesUsed() {
@@ -414,10 +417,14 @@ void RenderNode::onDraw(SkCanvas* canvas) {
 // The shadow is drawn against the context's light geometry, which is expressed in the
 // coordinate space the resulting picture is replayed in.
 sk_sp<SkPicture> RenderNode::onMakePictureSnapshot() {
-    SkCanvas* canvas = this->beginRecording();
+    // Unlike the content, this is recorded with the node's offset and transform applied, so the cull
+    // rect has to be where that puts the node. Playing the picture into a clip skips it otherwise.
+    SkRect cullRect = this->mayDrawOutOfBounds() ? UNKNOWN_BOUNDS : this->onGetBounds();
+    SkPictureRecorder snapshotRecorder;
+    SkCanvas* canvas = snapshotRecorder.beginRecording(cullRect, this->mayDrawOutOfBounds() ? this->bbhFactory : nullptr);
     UnrollDrawableCanvas unrollCanvas(canvas);
     this->draw(&unrollCanvas);
-    return this->recorder.finishRecordingAsPicture();
+    return snapshotRecorder.finishRecordingAsPicture();
 }
 
 // Adoption from frameworks/base/libs/hwui/RenderProperties.cpp
