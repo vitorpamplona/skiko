@@ -401,6 +401,30 @@ class SwingRepaintPacerTest {
         assertFalse(SkikoProperties.swingFramePacingEnabled)
     }
 
+    @Test
+    fun `a hidden component is repainted rarely and at once when it is shown`() {
+        val service = FakeFramePacingService().apply { refuseSubscriptions = true }
+        var hidden = true
+        onEdt {
+            pacer = SwingRepaintPacer(panel, service, isHidden = { hidden })
+            attachAndPack()
+        }
+        val baseline = onEdtGet { panel.repaintCount.get() }
+        val start = System.nanoTime()
+        repeat(4) { frame ->
+            onEdt { pacer?.requestRepaint() }
+            waitUntil { onEdtGet { panel.repaintCount.get() } == baseline + frame + 1 }
+        }
+        assertTrue(System.nanoTime() - start >= 550_000_000L, "Three frames had to wait")
+
+        // Nothing of the wait is left once it can be seen.
+        onEdt { hidden = false }
+        settle()
+        onEdt { pacer?.requestRepaint() }
+        settle()
+        assertEquals(baseline + 5, onEdtGet { panel.repaintCount.get() })
+    }
+
     private fun onEdt(block: () -> Unit) = SwingUtilities.invokeAndWait(block)
 
     private fun <T> onEdtGet(block: () -> T): T {

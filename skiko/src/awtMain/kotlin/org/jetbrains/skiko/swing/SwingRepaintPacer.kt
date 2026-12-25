@@ -28,6 +28,7 @@ import kotlin.math.ceil
  * - The subscription is released once the component stops requesting frames, so an idle component does not keep a
  *   display clock running.
  * - A wait for a tick is bounded, so a clock that stops ticking cannot stall the frame loop.
+ * - A component that [isHidden] says nobody can see still gets frames, but few.
  *
  * Only repaints requested through this class are paced. Paints Swing starts itself — on resize, expose,
  * `paintImmediately` — are not.
@@ -39,6 +40,7 @@ internal class SwingRepaintPacer(
     private val service: FramePacingService? = SkikoFramePacingService.instance,
     private val periodCheckIntervalNanos: Long = PERIOD_CHECK_INTERVAL_NANOS,
     private val unpaceableFrameMillis: Long = 0,
+    private val isHidden: () -> Boolean = { false },
     private val repaint: () -> Unit = component::repaint
 ) {
     private var disposed = false
@@ -78,6 +80,7 @@ internal class SwingRepaintPacer(
         if (!disposed) {
             val start = System.nanoTime()
             repaint()
+            if (awaitVisible()) return@FrameDispatcher
             if (!awaitTickIfPaced() && unpaceableFrameMillis > 0) {
                 delay(unpaceableFrameMillis - (System.nanoTime() - start) / 1_000_000)
             }
@@ -100,6 +103,17 @@ internal class SwingRepaintPacer(
         idleTimer.stop()
         frameDispatcher.cancel()
         closeSubscription()
+    }
+
+    /** Suspends while the component is hidden, but not for longer than [HIDDEN_FRAME_MILLIS]. Returns false if it isn't. */
+    private suspend fun awaitVisible(): Boolean {
+        if (!isHidden()) return false
+        var waited = 0L
+        while (!disposed && waited < HIDDEN_FRAME_MILLIS && isHidden()) {
+            delay(HIDDEN_CHECK_MILLIS)
+            waited += HIDDEN_CHECK_MILLIS
+        }
+        return true
     }
 
     /**
@@ -199,6 +213,10 @@ internal class SwingRepaintPacer(
         }
 
     companion object {
+        /** How often a component that can't be seen is repainted. */
+        const val HIDDEN_FRAME_MILLIS = 200L
+        const val HIDDEN_CHECK_MILLIS = 20L
+
         private const val UNKNOWN_DISPLAY_ID = -1L
         private const val TICK_TIMEOUT_PERIODS = 3
 

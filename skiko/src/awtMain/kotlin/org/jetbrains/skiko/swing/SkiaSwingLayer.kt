@@ -78,6 +78,7 @@ open class SkiaSwingLayer(
         get() = rendererManager.current
 
     private var repaintPacer: SwingRepaintPacer? = null
+    private var waylandVisibility: WaylandVisibility? = null
 
     val renderApi: GraphicsApi
         get() = rendererManager.renderApi
@@ -103,11 +104,14 @@ open class SkiaSwingLayer(
         isDisposed = false
         rendererManager.findNextWorkingRenderApi(recreation)
         repaintPacer?.dispose()
+        waylandVisibility?.dispose()
+        waylandVisibility = if (renderer?.rendersAhead == true) WaylandVisibility.create(this) else null
         repaintPacer = when {
             // A frame that repaints little takes so little time that nothing else would hold an animation back.
             renderer?.rendersAhead == true -> SwingRepaintPacer(
                 component = this,
                 unpaceableFrameMillis = (1000 / MinMainstreamMonitorRefreshRate).toLong(),
+                isHidden = { waylandVisibility?.isHidden == true },
                 repaint = ::renderAndRepaintChanges
             )
             SkikoProperties.swingFramePacingEnabled -> SwingRepaintPacer(this)
@@ -121,6 +125,8 @@ open class SkiaSwingLayer(
         if (isInitialized && !isDisposed) {
             repaintPacer?.dispose()
             repaintPacer = null
+            waylandVisibility?.dispose()
+            waylandVisibility = null
             // we should dispose renderer first (to cancel `draw` in rendering thread)
             renderer?.dispose()
             rendererManager.dispose()
@@ -221,6 +227,7 @@ open class SkiaSwingLayer(
         }
         isFrameRendered = false
         renderer?.redraw(g as Graphics2D)
+        waylandVisibility?.onPaint()
     }
 
     private inline fun withRenderExceptionHandling(block: () -> Unit) {
