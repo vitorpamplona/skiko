@@ -2,6 +2,7 @@ package org.jetbrains.skiko.swing
 
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.IRect
 import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Surface
 import org.jetbrains.skia.impl.BufferUtil
@@ -31,6 +32,31 @@ internal class SoftwareSwingPainter(
         bufferedImage = createImageFromBytes(bufferPtr, width, height)
         drawImage(g, bufferedImage)
     }
+
+    /**
+     * Copies [area] of [source] into the image that [drawPixels] draws. The rest of the image keeps its pixels, unless
+     * the size of [source] changed: then they have to be copied again as well.
+     */
+    fun updatePixels(source: Bitmap, area: IRect) {
+        val width = source.width
+        val height = source.height
+        if (bufferedImage.width != width || bufferedImage.height != height) {
+            bufferedImage = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE)
+        }
+        val destination = (bufferedImage.raster.dataBuffer as DataBufferInt).data
+        val pointer = source.peekPixels()?.addr ?: throw RenderException("Can't get pixels address")
+        val rowLength = source.rowBytes / Int.SIZE_BYTES
+        val pixels = BufferUtil.getByteBufferFromPointer(pointer, source.rowBytes * height)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .asIntBuffer()
+        for (y in area.top until area.bottom) {
+            pixels.position(y * rowLength + area.left)
+            pixels.get(destination, y * width + area.left, area.width)
+        }
+    }
+
+    /** Draws the image filled by [updatePixels], as far as the clip of [g] goes. */
+    fun drawPixels(g: Graphics2D) = drawImage(g, bufferedImage)
 
     override fun dispose() {
         bitmap.close()

@@ -14,12 +14,16 @@
 #include <SkRRect.h>
 #include <SkRect.h>
 #include <SkRefCnt.h>
+#include "DrawnContent.h"
 #include "Lighting.h"
 
 namespace skiko {
 namespace node {
 
 class RenderNodeContext;
+
+// The cull rect of a recording that may draw anywhere.
+extern const SkRect UNKNOWN_BOUNDS;
 
 class RenderNode : public SkDrawable {
 public:
@@ -71,6 +75,25 @@ public:
 
     SkFlattenable::Type getFlattenableType() const override;
 
+    static bool IsRenderNode(const SkDrawable *drawable);
+
+    // The rest is what DamageTracker compares two frames by.
+
+    // Differs from that of every other node, including those already deleted.
+    uint64_t getUniqueId() const { return this->uniqueId; }
+    // Changes with everything this node applies around its content.
+    uint64_t getAppearanceVersion() const { return this->appearanceVersion; }
+    // Changes when the content is recorded again.
+    uint64_t getRecordingVersion() const { return this->recordingVersion; }
+    // Changes with the light that this node's shadow is drawn by.
+    uint64_t getLightVersion() const;
+    const DrawnContent& getDrawnContent();
+    // The bounds of the clip around the content, or nullopt if it is unlimited.
+    std::optional<SkRect> getClipBounds() const;
+    // The bounds of the shadow in this node's space when it is drawn with the given transform, or
+    // nullopt if they are unknown.
+    std::optional<SkRect> computeShadowBounds(const SkMatrix& matrix);
+
 protected:
     // SkDrawable
     SkRect onGetBounds() override;
@@ -107,8 +130,15 @@ private:
     void releaseDependencies();
     void updateSnapshot();
     void invalidateSnapshot(uint32_t changes);
+    const SkPath *getShadowPath();
     void drawShadow(SkCanvas *canvas, const LightGeometry& lightGeometry, const LightInfo& lightInfo);
     void setCameraLocation(float x, float y, float z);
+
+    const uint64_t uniqueId;
+    uint64_t appearanceVersion;
+    uint64_t recordingVersion;
+    // Read from the recording on first use, as only damage tracking needs it.
+    std::optional<DrawnContent> drawnContent;
 
     sk_sp<RenderNodeContext> context;
 
@@ -143,6 +173,7 @@ private:
     std::optional<SkRect> clipRect;
     std::optional<SkRRect> clipRRect;
     std::optional<SkPath> clipPath;
+    std::optional<SkPath> rectShadowPathCache;
     SkClipOp clipOp;
     bool clipAntiAlias;
     bool clip;

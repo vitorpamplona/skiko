@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <SkRefCnt.h>
 #include "Lighting.h"
 
@@ -19,6 +20,8 @@ public:
 
     const LightGeometry& getLightGeometry() const { return this->lightGeometry; }
     const LightInfo& getLightInfo() const { return this->lightInfo; }
+    // Changes whenever the light does.
+    uint64_t getLightVersion() const { return this->lightVersion; }
     void setLightingInfo(
         const LightGeometry& lightGeometry,
         const LightInfo& lightInfo
@@ -27,6 +30,7 @@ public:
 private:
     LightGeometry lightGeometry;
     LightInfo lightInfo;
+    uint64_t lightVersion;
     bool measureDrawBounds;
     bool snapshotCache;
 };

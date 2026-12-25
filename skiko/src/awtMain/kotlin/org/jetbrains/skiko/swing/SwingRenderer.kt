@@ -1,6 +1,7 @@
 package org.jetbrains.skiko.swing
 
 import org.jetbrains.skiko.*
+import org.jetbrains.skia.IRect
 import java.awt.Graphics2D
 
 /**
@@ -19,6 +20,19 @@ internal interface SwingRenderer {
      * Content will be drawn off-screen using Skia engine and then passed to [java.awt.Graphics2D]
      */
     fun redraw(g: Graphics2D)
+
+    /**
+     * Whether a frame can be rendered with [renderFrame] before Swing is asked to paint, which tells what part
+     * of the component has to be painted.
+     */
+    val rendersAhead: Boolean get() = false
+
+    /**
+     * Renders the next frame and keeps it for [redraw], which then only draws it. Only call it if [rendersAhead].
+     *
+     * @return the areas in which the frame differs from the previous one, in pixels, or null for everywhere.
+     */
+    fun renderFrame(): List<IRect>? = error("$this does not render ahead")
 }
 
 /**
@@ -31,6 +45,9 @@ internal fun createSwingRenderer(
     analytics: SkiaLayerAnalytics,
 ): SwingRenderer {
     if (renderApi == GraphicsApi.SOFTWARE_COMPAT || renderApi == GraphicsApi.SOFTWARE_FAST) {
+        if (SkikoProperties.softwarePartialRepaint) {
+            return PartialSoftwareSwingRenderer(swingLayerProperties, renderDelegate, analytics)
+        }
         return SoftwareSwingRenderer(
             swingLayerProperties,
             renderDelegate,

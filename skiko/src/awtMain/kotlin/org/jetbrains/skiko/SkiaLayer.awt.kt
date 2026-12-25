@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import org.jetbrains.skia.*
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skiko.internal.fastForEach
+import org.jetbrains.skiko.node.DamageTracker
 import org.jetbrains.skiko.renderer.FrameDriver
 import org.jetbrains.skiko.renderer.RenderApiFallbackManager
 import java.awt.*
@@ -121,6 +122,7 @@ actual open class SkiaLayer internal constructor(
                 //    For example, on macOs when we resize window or change DPI
                 //
                 // 3. to avoid double paint in one single frame, use needRender instead of renderImmediately
+                damageEverything()
                 frameDriver?.needRender(throttledToVsync = false)
             }
 
@@ -386,6 +388,12 @@ actual open class SkiaLayer internal constructor(
     private var pictureRecorder: PictureRecorder? = null
     private val pictureLock = Any()
 
+    @OptIn(InternalSkikoApi::class)
+    private var damageTracker: DamageTracker? = null
+
+    // Where [picture] differs from the last picture the renderer painted, or null for everywhere.
+    private var damage: List<IRect>? = null
+
     private fun init(recreation: Boolean = false) {
         isDisposed = false
         backedLayer.init()
@@ -419,6 +427,8 @@ actual open class SkiaLayer internal constructor(
             picture = null
             pictureRecorder?.close()
             pictureRecorder = null
+            damageTracker?.close()
+            damageTracker = null
             backedLayer.dispose()
             peerBufferSizeFixJob?.cancel()
             isDisposed = true
@@ -492,6 +502,7 @@ actual open class SkiaLayer internal constructor(
         Logger.debug { "paint called on SkiaLayer $this" }
         paintTransparentWindowMouseEventWorkaround(g)
         checkContentScale()
+        damageEverything()
         frameDriver?.needRender(throttledToVsync = false)
     }
 
@@ -694,10 +705,40 @@ actual open class SkiaLayer internal constructor(
         if (!isDisposed && !pictureRecorder.isClosed) {
             synchronized(pictureLock) {
                 picture?.instance?.close()
-                val picture = pictureRecorder.finishRecordingAsPicture()
+                val picture = finishRecording(pictureRecorder, intWidth, intHeight)
                 this.picture = PictureHolder(picture, intWidth, intHeight)
             }
         }
+    }
+
+    @OptIn(InternalSkikoApi::class)
+    private fun finishRecording(recorder: PictureRecorder, width: Int, height: Int): Picture {
+        if (frameDriver?.repaintsPartially != true) {
+            damageTracker?.close()
+            damageTracker = null
+            damage = null
+            return recorder.finishRecordingAsPicture()
+        }
+        val tracker = damageTracker ?: DamageTracker().also { damageTracker = it }
+        val frame = tracker.finishRecording(recorder, width, height)
+        // The previous picture may not have been painted, so its damage still stands.
+        val unpainted = damage
+        val added = frame.damage
+        damage = if (unpainted == null || added == null || unpainted.size > MAX_UNPAINTED_AREAS) null else unpainted + added
+        return frame.picture
+    }
+
+    /** Has the next frame repaint everything, because the window may have lost what was in it. */
+    private fun damageEverything() = synchronized(pictureLock) {
+        damage = null
+    }
+
+    /**
+     * Where the current picture differs from the one that was current in the previous call, or null for
+     * everywhere. The caller has to paint it.
+     */
+    internal fun takeDamage(): List<IRect>? = synchronized(pictureLock) {
+        damage.also { damage = emptyList() }
     }
 
     @Suppress("LeakingThis")
@@ -788,6 +829,9 @@ actual open class SkiaLayer internal constructor(
         }
     }
 }
+
+// Past this many areas, repainting everything is simpler and hardly slower.
+private const val MAX_UNPAINTED_AREAS = 8
 
 /**
  * Disable showing the window title bar.

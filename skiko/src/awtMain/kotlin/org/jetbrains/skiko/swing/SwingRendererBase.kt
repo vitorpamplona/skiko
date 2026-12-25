@@ -41,14 +41,19 @@ internal abstract class SwingRendererBase(
         isDisposed = true
     }
 
-    final override fun redraw(g: Graphics2D) {
+    final override fun redraw(g: Graphics2D) = inSizedDrawScope { width, height ->
+        onRender(g, width, height, System.nanoTime())
+    }
+
+    /** Runs [body] in a draw scope, with the size of the layer in pixels. */
+    protected fun inSizedDrawScope(body: (width: Int, height: Int) -> Unit) {
         require(!isDisposed) { "$javaClass is disposed" }
 
         inDrawScope {
             val scale = swingLayerProperties.scale
             val width = (swingLayerProperties.width * scale).toInt().coerceAtLeast(0)
             val height = (swingLayerProperties.height * scale).toInt().coerceAtLeast(0)
-            onRender(g, width, height, System.nanoTime())
+            body(width, height)
         }
     }
 

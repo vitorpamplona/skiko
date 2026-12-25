@@ -1,12 +1,13 @@
 package org.jetbrains.skiko.renderer
 
 import org.jetbrains.skiko.*
+import org.jetbrains.skia.IRect
 
 internal class LinuxSoftwareRenderer(
     layer: SkiaLayer,
     analytics: SkiaLayerAnalytics,
     properties: SkiaLayerProperties
-) : AbstractDirectSoftwareRenderer(layer, analytics, properties) {
+) : AbstractDirectSoftwareRenderer(layer, analytics, properties, SkikoProperties.softwarePartialRepaint) {
 
     init {
         onDeviceChosen("Software")
@@ -39,5 +40,10 @@ internal class LinuxSoftwareRenderer(
         super.finishFrame(surface)
     }
 
+    override fun finishFrame(surface: Long, area: IRect) = layer.backedLayer.lockLinuxDrawingSurface {
+        finishFrameArea(device, surface, area.left, area.top, area.width, area.height)
+    }
+
+    private external fun finishFrameArea(devicePtr: Long, surfacePtr: Long, x: Int, y: Int, width: Int, height: Int)
     private external fun createDevice(display: Long, window: Long, width: Int, height: Int): Long
 }

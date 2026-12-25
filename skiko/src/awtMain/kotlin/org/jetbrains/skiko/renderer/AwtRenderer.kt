@@ -54,6 +54,12 @@ internal abstract class AwtRenderer(
     abstract val renderInfo: String
 
     /**
+     * Whether this backend keeps its pixels between frames and repaints only what changed, which it then
+     * gets from [SkiaLayer.takeDamage].
+     */
+    open val repaintsPartially: Boolean get() = false
+
+    /**
      * Renders and presents exactly one frame at the receiving scope's size. [immediate] selects the
      * synchronous variant.
      *

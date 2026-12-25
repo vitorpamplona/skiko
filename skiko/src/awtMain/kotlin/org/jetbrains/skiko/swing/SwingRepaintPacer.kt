@@ -2,6 +2,7 @@ package org.jetbrains.skiko.swing
 
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.jetbrains.skiko.FrameDispatcher
 import org.jetbrains.skiko.MainUIDispatcher
@@ -18,7 +19,7 @@ import kotlin.math.ceil
  * once per tick, while a request that arrives when nothing is pending paints with no added latency.
  *
  * - If no pacing clock is available, or the component's display cannot be paced, requests fall through to plain
- *   [Component.repaint]s.
+ *   [Component.repaint]s, or are repainted at most once per [unpaceableFrameMillis] if that is not 0.
  * - The display is re-resolved from the component's [GraphicsConfiguration] on every frame, and the tick
  *   subscription follows it. It also follows a change of refresh rate on the same display, checked about once
  *   a second.
@@ -36,7 +37,9 @@ import kotlin.math.ceil
 internal class SwingRepaintPacer(
     private val component: Component,
     private val service: FramePacingService? = SkikoFramePacingService.instance,
-    private val periodCheckIntervalNanos: Long = PERIOD_CHECK_INTERVAL_NANOS
+    private val periodCheckIntervalNanos: Long = PERIOD_CHECK_INTERVAL_NANOS,
+    private val unpaceableFrameMillis: Long = 0,
+    private val repaint: () -> Unit = component::repaint
 ) {
     private var disposed = false
 
@@ -73,14 +76,17 @@ internal class SwingRepaintPacer(
 
     private val frameDispatcher = FrameDispatcher(MainUIDispatcher) {
         if (!disposed) {
-            component.repaint()
-            awaitTickIfPaced()
+            val start = System.nanoTime()
+            repaint()
+            if (!awaitTickIfPaced() && unpaceableFrameMillis > 0) {
+                delay(unpaceableFrameMillis - (System.nanoTime() - start) / 1_000_000)
+            }
         }
     }
 
     fun requestRepaint() {
-        if (disposed || service == null) {
-            component.repaint()
+        if (disposed || service == null && unpaceableFrameMillis == 0L) {
+            repaint()
             return
         }
 
@@ -98,7 +104,7 @@ internal class SwingRepaintPacer(
 
     /**
      * Suspends until the display's next tick, so that the frame just painted is the only one in this refresh
-     * interval. Does nothing when the display cannot be paced.
+     * interval. Does nothing and returns false when the display cannot be paced.
      *
      * When the wait times out the subscription is dropped; the frame was already painted, so nothing is owed. A
      * clock that ticked before and then stopped is treated as a transient stall, and the next frame subscribes
@@ -106,11 +112,11 @@ internal class SwingRepaintPacer(
      * this — and re-subscribing on every timeout would rebuild it forever while holding the scene to one repaint per
      * timeout. That display is instead remembered as unpaceable until the component moves.
      */
-    private suspend fun awaitTickIfPaced() {
-        val service = service ?: return
+    private suspend fun awaitTickIfPaced(): Boolean {
+        val service = service ?: return false
 
         idleTimer.stop()
-        if (!ensureSubscription(service)) return
+        if (!ensureSubscription(service)) return false
 
         // A fresh subscription's first tick also waits for the clock thread to start and the native source to
         // open, which the per-period timeout does not cover.
@@ -127,6 +133,7 @@ internal class SwingRepaintPacer(
             failedDisplayId = if (receivedTick) UNKNOWN_DISPLAY_ID else subscribedDisplayId
             closeSubscription()
         }
+        return true
     }
 
     /** Returns false when the display cannot be resolved or paced, i.e. when there is no subscription to wait on. */

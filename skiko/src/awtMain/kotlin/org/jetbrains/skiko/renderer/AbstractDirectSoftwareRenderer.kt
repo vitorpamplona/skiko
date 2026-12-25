@@ -4,13 +4,15 @@ import org.jetbrains.skia.*
 import org.jetbrains.skia.impl.getPtr
 import kotlinx.coroutines.*
 import org.jetbrains.skiko.*
+import org.jetbrains.skiko.internal.fastForEach
 import org.jetbrains.skiko.layerFrameLimiter
 import java.lang.ref.Reference
 
 internal abstract class AbstractDirectSoftwareRenderer(
     layer: SkiaLayer,
     analytics: SkiaLayerAnalytics,
-    private val properties: SkiaLayerProperties
+    private val properties: SkiaLayerProperties,
+    final override val repaintsPartially: Boolean = false
 ) : AwtRenderer(layer, analytics, GraphicsApi.SOFTWARE_FAST) {
 
     private var isContextInitialized = false
@@ -19,6 +21,9 @@ internal abstract class AbstractDirectSoftwareRenderer(
     private var currentWidth = 0
     private var currentHeight = 0
 
+    // Whether the surface has the previous frame in it.
+    private var hasPreviousFrame = false
+
     override val renderInfo: String
         get() = renderInfoHeader(layer.renderApi)
 
@@ -26,7 +31,9 @@ internal abstract class AbstractDirectSoftwareRenderer(
     private val frameLimiter = layerFrameLimiter(CoroutineScope(frameJob), layer.backedLayer)
 
     override suspend fun runFrame(frame: suspend () -> Unit) {
-        if (properties.isVsyncEnabled && properties.isVsyncFramelimitFallbackEnabled) {
+        // A frame that repaints little takes so little time that nothing else would hold an animation back.
+        val isLimited = properties.isVsyncFramelimitFallbackEnabled || repaintsPartially
+        if (properties.isVsyncEnabled && isLimited) {
             frameLimiter.awaitNextFrame()
         }
         frame()
@@ -40,6 +47,9 @@ internal abstract class AbstractDirectSoftwareRenderer(
 
     open fun resize(width: Int, height: Int) = resize(device, width, height)
     open fun finishFrame(surface: Long) = finishFrame(device, surface)
+
+    /** Presents only [area] of the surface. Called when [repaintsPartially], never otherwise. */
+    protected open fun finishFrame(surface: Long, area: IRect): Unit = error("$this does not repaint partially")
 
     override fun releaseResources() {
         frameJob.cancel()
@@ -56,11 +66,25 @@ internal abstract class AbstractDirectSoftwareRenderer(
     private fun LayerDrawScope.drawFrame() {
         ensureContext()
         initCanvas()
-        canvas?.runRestoringState {
-            clear(Color.TRANSPARENT)
-            layer.draw(this)
+        // Taken even if all has to be painted: what is painted now is no longer damaged.
+        val damage = if (repaintsPartially) layer.takeDamage() else null
+        if (damage == null || !hasPreviousFrame) {
+            canvas?.runRestoringState {
+                clear(Color.TRANSPARENT)
+                layer.draw(this)
+            }
+            flushFrame { finishFrame(it) }
+            hasPreviousFrame = canvas != null
+        } else {
+            damage.fastForEach { area ->
+                canvas?.runRestoringState {
+                    clipRect(area.toRect())
+                    clear(Color.TRANSPARENT)
+                    layer.draw(this)
+                }
+            }
+            damage.fastForEach { area -> flushFrame { finishFrame(it, area) } }
         }
-        flushFrame()
     }
 
     private fun ensureContext() {
@@ -96,10 +120,10 @@ internal abstract class AbstractDirectSoftwareRenderer(
         return false
     }
 
-    private fun flushFrame() {
+    private inline fun flushFrame(finish: (surfacePtr: Long) -> Unit) {
         val surface = surface ?: return
         try {
-            finishFrame(getPtr(surface))
+            finish(getPtr(surface))
         } finally {
             Reference.reachabilityFence(surface)
         }
@@ -109,6 +133,7 @@ internal abstract class AbstractDirectSoftwareRenderer(
         surface?.close()
         surface = null
         canvas = null
+        hasPreviousFrame = false
     }
 
     private external fun resize(devicePtr: Long, width: Int, height: Int)

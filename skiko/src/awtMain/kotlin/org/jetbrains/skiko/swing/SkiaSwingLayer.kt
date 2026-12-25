@@ -6,10 +6,13 @@ import java.awt.Component
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GraphicsConfiguration
+import java.awt.Rectangle
 import javax.accessibility.AccessibleContext
 import javax.swing.JPanel
 import javax.swing.SwingUtilities.isEventDispatchThread
 import org.jetbrains.skiko.internal.fastForEach
+import kotlin.math.ceil
+import kotlin.math.floor
 /**
  * Swing component that draws content provided by [renderDelegate] with GPU acceleration using Skia engine.
  *
@@ -100,7 +103,16 @@ open class SkiaSwingLayer(
         isDisposed = false
         rendererManager.findNextWorkingRenderApi(recreation)
         repaintPacer?.dispose()
-        repaintPacer = if (SkikoProperties.swingFramePacingEnabled) SwingRepaintPacer(this) else null
+        repaintPacer = when {
+            // A frame that repaints little takes so little time that nothing else would hold an animation back.
+            renderer?.rendersAhead == true -> SwingRepaintPacer(
+                component = this,
+                unpaceableFrameMillis = (1000 / MinMainstreamMonitorRefreshRate).toLong(),
+                repaint = ::renderAndRepaintChanges
+            )
+            SkikoProperties.swingFramePacingEnabled -> SwingRepaintPacer(this)
+            else -> null
+        }
         isInitialized = true
     }
 
@@ -140,9 +152,80 @@ open class SkiaSwingLayer(
         }
     }
 
-    override fun paint(g: Graphics) {
+    // Whether the renderer has a frame that is up to date and that Swing was asked to paint, but didn't yet.
+    private var isFrameRendered = false
+    private var isRenderingAhead = false
+
+    /** Renders the next frame, and has Swing paint only the areas where it differs from the previous one. */
+    private fun renderAndRepaintChanges() {
+        val renderer = renderer
+        // The content may request a frame while it renders one.
+        if (isDisposed || isRenderingAhead || renderer?.rendersAhead != true || !isShowing) {
+            super.repaint()
+            return
+        }
+        withRenderExceptionHandling {
+            renderAhead(renderer, painted = null)
+        }
+    }
+
+    /**
+     * Has [renderer] render the next frame, and requests a repaint of its changes, except for those in the
+     * [painted] area.
+     */
+    private fun renderAhead(renderer: SwingRenderer, painted: Rectangle?) {
+        isFrameRendered = true
+        val damage = try {
+            isRenderingAhead = true
+            renderer.renderFrame()
+        } finally {
+            isRenderingAhead = false
+        }
+        val scale = swingLayerProperties.scale
+        val areas = damage?.map { area ->
+            val x = floor(area.left / scale).toInt()
+            val y = floor(area.top / scale).toInt()
+            Rectangle(x, y, ceil(area.right / scale).toInt() - x, ceil(area.bottom / scale).toInt() - y)
+        } ?: listOf(Rectangle(0, 0, width, height))
+        areas.fastForEach { area ->
+            if (painted?.contains(area) != true) {
+                super.repaint(0, area.x, area.y, area.width, area.height)
+            }
+        }
+    }
+
+    /**
+     * Requests a repaint because the content may have changed. With partial repaint
+     * ([SkikoProperties.softwarePartialRepaint]) that is the same as [needRender], and only changes are painted.
+     */
+    override fun repaint() {
+        // Also called by the constructor of the superclass, when nothing here is initialized.
+        if (isInitialized && !isDisposed && isEventDispatchThread() && renderer?.rendersAhead == true) {
+            needRender()
+        } else {
+            super.repaint()
+        }
+    }
+
+    // Every repaint that is not limited to the changes of a rendered frame ends up here.
+    override fun repaint(tm: Long, x: Int, y: Int, width: Int, height: Int) {
+        isFrameRendered = false
+        super.repaint(tm, x, y, width, height)
+    }
+
+    override fun paint(g: Graphics) = withRenderExceptionHandling {
+        val renderer = renderer
+        if (renderer?.rendersAhead == true && !isFrameRendered && !isRenderingAhead) {
+            // Swing may paint only a part of the layer, while the content may have changed outside of it.
+            renderAhead(renderer, painted = g.clipBounds ?: Rectangle(0, 0, width, height))
+        }
+        isFrameRendered = false
+        renderer?.redraw(g as Graphics2D)
+    }
+
+    private inline fun withRenderExceptionHandling(block: () -> Unit) {
         try {
-            renderer?.redraw(g as Graphics2D)
+            block()
         } catch (e: RenderException) {
             if (!isDisposed) {
                 Logger.warn(e) { "Exception in draw scope" }

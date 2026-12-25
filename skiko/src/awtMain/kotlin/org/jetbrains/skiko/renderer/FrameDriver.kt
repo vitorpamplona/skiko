@@ -64,6 +64,7 @@ internal class FrameDriver(
     }
 
     val renderInfo: String get() = renderer.renderInfo
+    val repaintsPartially: Boolean get() = renderer.repaintsPartially
     fun isTransparentBackgroundSupported(): Boolean = renderer.isTransparentBackgroundSupported()
 
     val presentsOnLayout: Boolean get() = renderer.presentsOnResize && !isPlatformDrivingFrames

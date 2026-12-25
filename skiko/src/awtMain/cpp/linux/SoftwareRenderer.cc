@@ -43,6 +43,35 @@ public:
     }
 };
 
+// Copies an area of the surface to the same place in the window.
+static void putImage(SoftwareDevice *device, SkSurface *surface, const SkIRect& area)
+{
+    SkPixmap pm;
+    if (!surface->peekPixels(&pm)) {
+        return;
+    }
+    int bitsPerPixel = pm.info().bytesPerPixel() * 8;
+    XImage image;
+    memset(&image, 0, sizeof(image));
+    image.width = pm.width();
+    image.height = pm.height();
+    image.format = ZPixmap;
+    image.data = (char*) pm.addr();
+    image.byte_order = LSBFirst;
+    image.bitmap_unit = bitsPerPixel;
+    image.bitmap_bit_order = LSBFirst;
+    image.bitmap_pad = bitsPerPixel;
+    image.depth = device->depth;
+    image.bytes_per_line = pm.rowBytes() - pm.width() * pm.info().bytesPerPixel();
+    image.bits_per_pixel = bitsPerPixel;
+    if (!XInitImage(&image)) {
+        return;
+    }
+    XPutImage(
+        device->display, device->window, device->gc, &image,
+        area.x(), area.y(), area.x(), area.y(), area.width(), area.height());
+}
+
 extern "C"
 {
     JNIEXPORT jlong JNICALL Java_org_jetbrains_skiko_renderer_LinuxSoftwareRenderer_createDevice(
@@ -90,30 +119,16 @@ extern "C"
     JNIEXPORT void JNICALL Java_org_jetbrains_skiko_renderer_AbstractDirectSoftwareRenderer_finishFrame(
         JNIEnv *env, jobject renderer, jlong devicePtr, jlong surfacePtr)
     {
-        SoftwareDevice *device = fromJavaPointer<SoftwareDevice *>(devicePtr);
         SkSurface *surface = fromJavaPointer<SkSurface *>(surfacePtr);
-        SkPixmap pm;
-        if (!surface->peekPixels(&pm)) {
-            return;
-        }
-        int bitsPerPixel = pm.info().bytesPerPixel() * 8;
-        XImage image;
-        memset(&image, 0, sizeof(image));
-        image.width = pm.width();
-        image.height = pm.height();
-        image.format = ZPixmap;
-        image.data = (char*) pm.addr();
-        image.byte_order = LSBFirst;
-        image.bitmap_unit = bitsPerPixel;
-        image.bitmap_bit_order = LSBFirst;
-        image.bitmap_pad = bitsPerPixel;
-        image.depth = device->depth;
-        image.bytes_per_line = pm.rowBytes() - pm.width() * pm.info().bytesPerPixel();
-        image.bits_per_pixel = bitsPerPixel;
-        if (!XInitImage(&image)) {
-            return;
-        }
-        XPutImage(device->display, device->window, device->gc, &image, 0, 0, 0, 0, pm.width(), pm.height());
+        putImage(fromJavaPointer<SoftwareDevice *>(devicePtr), surface, SkIRect::MakeWH(surface->width(), surface->height()));
+    }
+
+    JNIEXPORT void JNICALL Java_org_jetbrains_skiko_renderer_LinuxSoftwareRenderer_finishFrameArea(
+        JNIEnv *env, jobject renderer, jlong devicePtr, jlong surfacePtr, jint x, jint y, jint width, jint height)
+    {
+        putImage(
+            fromJavaPointer<SoftwareDevice *>(devicePtr), fromJavaPointer<SkSurface *>(surfacePtr),
+            SkIRect::MakeXYWH(x, y, width, height));
     }
 
     JNIEXPORT void JNICALL Java_org_jetbrains_skiko_renderer_AbstractDirectSoftwareRenderer_disposeDevice(

@@ -1,3 +1,4 @@
+#include <atomic>
 #include <SkNWayCanvas.h>
 #include <SkPathBuilder.h>
 #include <SkPaintFilterCanvas.h>
@@ -20,7 +21,7 @@ namespace node {
 // case).
 static const float UNKNOWN_BOUNDS_MIN_VALUE = static_cast<float>(-(1L << 30));
 static const float UNKNOWN_BOUNDS_MAX_VALUE = static_cast<float>((1L << 30) - 1);
-static SkRect UNKNOWN_BOUNDS {
+const SkRect UNKNOWN_BOUNDS {
     UNKNOWN_BOUNDS_MIN_VALUE,
     UNKNOWN_BOUNDS_MIN_VALUE,
     UNKNOWN_BOUNDS_MAX_VALUE,
@@ -90,7 +91,7 @@ public:
 
 protected:
     void onDrawDrawable(SkDrawable* drawable, const SkMatrix* matrix) override {
-        if (drawable->getFlattenableType() == kRenderNode_Type) {
+        if (RenderNode::IsRenderNode(drawable)) {
             auto renderNode = static_cast<RenderNode *>(drawable);
             if (dependencies.insert(renderNode).second) {
                 renderNode->ref();
@@ -104,8 +105,17 @@ private:
     std::unordered_set<RenderNode *>& dependencies;
 };
 
+static uint64_t nextUniqueId() {
+    static std::atomic<uint64_t> nextId{1};
+    return nextId.fetch_add(1, std::memory_order_relaxed);
+}
+
 RenderNode::RenderNode(const sk_sp<RenderNodeContext>& context)
-    : context(context),
+    : uniqueId(nextUniqueId()),
+      appearanceVersion(0),
+      recordingVersion(0),
+      drawnContent(),
+      context(context),
       bbhFactory(context->shouldMeasureDrawBounds() ? new SkRTreeFactory() : nullptr),
       recorder(),
       contentCache(),
@@ -166,7 +176,7 @@ void RenderNode::setBounds(const SkRect& bounds) {
         this->matrixDirty = true;
     }
     // The bounds size is the cull rect of a clipping node's recording.
-    this->invalidateSnapshot(sizeChanged ? kContent : kAppearance);
+    this->invalidateSnapshot(sizeChanged ? kAppearance | kContent : kAppearance);
 }
 
 void RenderNode::setPivot(const SkPoint& pivot) {
@@ -214,7 +224,7 @@ void RenderNode::setShadowElevation(float shadowElevation) {
         this->observersNotified = false;
     }
     // A shadow also lets the node draw outside its bounds, widening the cull rect.
-    this->invalidateSnapshot(kContent);
+    this->invalidateSnapshot(kAppearance | kContent);
 }
 
 void RenderNode::setAmbientShadowColor(SkColor ambientShadowColor) {
@@ -259,6 +269,7 @@ void RenderNode::setClipRect(const std::optional<SkRect>& clipRect, SkClipOp op,
     this->clipRect = clipRect;
     this->clipRRect.reset();
     this->clipPath.reset();
+    this->rectShadowPathCache.reset();
     this->clipOp = op;
     this->clipAntiAlias = doAntiAlias;
     this->invalidateSnapshot(kAppearance);
@@ -268,6 +279,7 @@ void RenderNode::setClipRRect(const std::optional<SkRRect>& clipRRect, SkClipOp 
     this->clipRect.reset();
     this->clipRRect = clipRRect;
     this->clipPath.reset();
+    this->rectShadowPathCache.reset();
     this->clipOp = op;
     this->clipAntiAlias = doAntiAlias;
     this->invalidateSnapshot(kAppearance);
@@ -277,6 +289,7 @@ void RenderNode::setClipPath(const std::optional<SkPath>& clipPath, SkClipOp op,
     this->clipRect.reset();
     this->clipRRect.reset();
     this->clipPath = clipPath;
+    this->rectShadowPathCache.reset();
     this->clipOp = op;
     this->clipAntiAlias = doAntiAlias;
     this->invalidateSnapshot(kAppearance);
@@ -285,7 +298,7 @@ void RenderNode::setClipPath(const std::optional<SkPath>& clipPath, SkClipOp op,
 void RenderNode::setClip(bool clip) {
     this->clip = clip;
     // Clipping bounds the recording's cull rect to the node's own bounds.
-    this->invalidateSnapshot(kContent);
+    this->invalidateSnapshot(kAppearance | kContent);
 }
 
 const SkMatrix& RenderNode::getMatrix() {
@@ -314,6 +327,8 @@ SkCanvas *RenderNode::beginRecording() {
 
 void RenderNode::endRecording() {
     this->contentCache = this->recorder.finishRecordingAsDrawable();
+    this->recordingVersion++;
+    this->drawnContent.reset();
     this->updateDependencies();
     this->invalidateSnapshot(kContent | kDependencies);
 }
@@ -324,6 +339,37 @@ void RenderNode::drawInto(SkCanvas* canvas) {
 
 SkFlattenable::Type RenderNode::getFlattenableType() const {
     return kRenderNode_Type;
+}
+
+bool RenderNode::IsRenderNode(const SkDrawable *drawable) {
+    return drawable->getFlattenableType() == kRenderNode_Type;
+}
+
+uint64_t RenderNode::getLightVersion() const {
+    return this->context->getLightVersion();
+}
+
+const DrawnContent& RenderNode::getDrawnContent() {
+    if (!this->drawnContent) {
+        this->drawnContent = DrawnContent::Read(this->contentCache.get(), UNKNOWN_BOUNDS);
+    }
+    return *this->drawnContent;
+}
+
+std::optional<SkRect> RenderNode::getClipBounds() const {
+    if (!this->clip || this->clipOp != SkClipOp::kIntersect) {
+        return std::nullopt;
+    }
+    if (this->clipRect) {
+        return this->clipRect;
+    }
+    if (this->clipRRect) {
+        return this->clipRRect->getBounds();
+    }
+    if (this->clipPath) {
+        return this->clipPath->isInverseFillType() ? std::nullopt : std::optional<SkRect>(this->clipPath->getBounds());
+    }
+    return SkRect::MakeWH(this->bounds.width(), this->bounds.height());
 }
 
 SkRect RenderNode::onGetBounds() {
@@ -356,6 +402,9 @@ size_t RenderNode::onApproximateBytesUsed() {
     }
     if (this->clipPath) {
         contentSize += this->clipPath->approximateBytesUsed();
+    }
+    if (this->rectShadowPathCache) {
+        contentSize += this->rectShadowPathCache->approximateBytesUsed();
     }
     return sizeof(*this) + contentSize;
 }
@@ -522,6 +571,9 @@ bool RenderNode::preventsObserverSnapshot() const {
 void RenderNode::invalidateSnapshot(uint32_t changes) {
     this->notifyDrawingChanged();
 
+    if (changes & kAppearance) {
+        this->appearanceVersion++;
+    }
     if (changes & kDependencies) {
         bool wasPreventingObserverSnapshot = this->preventsObserverSnapshot();
         this->contentTransformInvariant = true;
@@ -553,15 +605,43 @@ void RenderNode::invalidateSnapshot(uint32_t changes) {
     }
 }
 
+const SkPath *RenderNode::getShadowPath() {
+    if (this->clipPath) {
+        return &*this->clipPath;
+    }
+    if (!this->clipRect && !this->clipRRect) {
+        return nullptr;
+    }
+    if (!this->rectShadowPathCache) {
+        this->rectShadowPathCache = this->clipRect
+            ? SkPathBuilder().addRect(*this->clipRect).detach()
+            : SkPathBuilder().addRRect(*this->clipRRect).detach();
+    }
+    return &*this->rectShadowPathCache;
+}
+
+std::optional<SkRect> RenderNode::computeShadowBounds(const SkMatrix& matrix) {
+    const SkPath *path = this->getShadowPath();
+    if (!path) {
+        return SkRect::MakeEmpty();
+    }
+    const LightGeometry& lightGeometry = this->context->getLightGeometry();
+    SkRect result;
+    bool isKnown = SkShadowUtils::GetLocalBounds(
+        matrix,
+        *path,
+        SkPoint3{0.0f, 0.0f, this->shadowElevation},
+        lightGeometry.center,
+        lightGeometry.radius,
+        this->alpha < 1.0f ? SkShadowFlags::kTransparentOccluder_ShadowFlag : SkShadowFlags::kNone_ShadowFlag,
+        &result
+    );
+    return isKnown ? std::optional<SkRect>(result) : std::nullopt;
+}
+
 void RenderNode::drawShadow(SkCanvas *canvas, const LightGeometry& lightGeometry, const LightInfo& lightInfo) {
-    SkPath tmpPath, *path = &tmpPath;
-    if (this->clipRect) {
-        tmpPath = SkPathBuilder().addRect(*this->clipRect).detach();
-    } else if (this->clipRRect) {
-        tmpPath = SkPathBuilder().addRRect(*this->clipRRect).detach();
-    } else if (this->clipPath) {
-        path = &*this->clipPath;
-    } else {
+    const SkPath *path = this->getShadowPath();
+    if (!path) {
         return;
     }
 
