@@ -35,6 +35,13 @@ internal class LinuxOpenGLSwingRenderer(
     override fun dispose() {
         bytesToDraw = ByteArray(0)
         storage.close()
+        if (offScreenBufferPtr != 0L) {
+            startRendering(offScreenContextPtr, offScreenBufferPtr)
+            disposeSurface()
+            directContext?.close()
+            directContext = null
+            finishRendering(offScreenContextPtr)
+        }
         disposeOffScreenBuffer(offScreenBufferPtr)
         disposeOffScreenContext(offScreenContextPtr)
         painter.dispose()
@@ -48,40 +55,60 @@ internal class LinuxOpenGLSwingRenderer(
         }
         startRendering(offScreenContextPtr, offScreenBufferPtr)
         try {
-            autoCloseScope {
-                // TODO: reuse texture
-                val texturePtr = createAndBindTexture(width, height)
-                if (texturePtr == 0L) {
-                    throw RenderException("Cannot create offScreen OpenGL texture")
-                }
-                val fbId = getFboId(texturePtr)
-                val renderTarget = BackendRenderTarget.makeGL(
-                    width,
-                    height,
-                    0,
-                    8,
-                    fbId,
-                    FramebufferFormat.GR_GL_RGBA8
-                ).autoClose()
-
-                val directContext = DirectContext.makeGL().configureContext().autoClose()
-                val surface = Surface.makeFromBackendRenderTarget(
-                    directContext,
-                    renderTarget,
-                    SurfaceOrigin.TOP_LEFT,
-                    SurfaceColorFormat.BGRA_8888,
-                    ColorSpace.sRGB,
-                    SurfaceProps(pixelGeometry = PixelGeometry.UNKNOWN)
-                )?.autoClose() ?: throw RenderException("Cannot create surface")
-
-                val canvas = surface.canvas
-                canvas.clear(Color.TRANSPARENT)
-                renderDelegate.onRender(canvas, width, height, nanoTime)
-                flush(surface, g)
-                unbindAndDisposeTexture(texturePtr)
-            }
+            val surface = surfaceOf(width, height)
+            val canvas = surface.canvas
+            canvas.clear(Color.TRANSPARENT)
+            renderDelegate.onRender(canvas, width, height, nanoTime)
+            flush(surface, g)
         } finally {
             finishRendering(offScreenContextPtr)
+        }
+    }
+
+    // Kept from frame to frame. The context has the compiled shaders, the glyphs and the uploaded images:
+    // a new one for each frame would make all of them again.
+    private var directContext: DirectContext? = null
+    private var texturePtr: Long = 0L
+    private var renderTarget: BackendRenderTarget? = null
+    private var surface: Surface? = null
+
+    /** The surface of this size. Call it only between [startRendering] and [finishRendering]. */
+    private fun surfaceOf(width: Int, height: Int): Surface {
+        surface?.let { if (it.width == width && it.height == height) return it }
+        disposeSurface()
+        val context = directContext ?: DirectContext.makeGL().configureContext().also { directContext = it }
+        texturePtr = createAndBindTexture(width, height)
+        if (texturePtr == 0L) {
+            throw RenderException("Cannot create offScreen OpenGL texture")
+        }
+        // Skia doesn't know that the texture and the framebuffer were bound.
+        context.resetGLAll()
+        val target = BackendRenderTarget.makeGL(
+            width,
+            height,
+            0,
+            8,
+            getFboId(texturePtr),
+            FramebufferFormat.GR_GL_RGBA8
+        ).also { renderTarget = it }
+        return Surface.makeFromBackendRenderTarget(
+            context,
+            target,
+            SurfaceOrigin.TOP_LEFT,
+            SurfaceColorFormat.BGRA_8888,
+            ColorSpace.sRGB,
+            SurfaceProps(pixelGeometry = PixelGeometry.UNKNOWN)
+        )?.also { surface = it } ?: throw RenderException("Cannot create surface")
+    }
+
+    private fun disposeSurface() {
+        surface?.close()
+        surface = null
+        renderTarget?.close()
+        renderTarget = null
+        if (texturePtr != 0L) {
+            unbindAndDisposeTexture(texturePtr)
+            texturePtr = 0L
         }
     }
 
